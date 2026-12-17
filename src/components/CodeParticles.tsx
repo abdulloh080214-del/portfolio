@@ -6,18 +6,19 @@ import { CODE_COLORS, CODE_FILES, colorize } from "@/lib/code";
 import Scramble from "./Scramble";
 
 /*
- * A glowing particle sphere that writes code.
- * Every character of the source is sampled into dots. As the code is "typed",
- * particles peel off the spinning sphere and fly into place, taking on syntax
- * colours. When a file is done, the letters dissolve back into the sphere and
- * the next file starts. It never stops.
+ * A rectangle drawn entirely in glowing particles, with code being written
+ * inside it. Loose particles drift inside the frame; as the code is "typed"
+ * they gather into letters in syntax colours. When a file is done the letters
+ * dissolve back into dust and the next file starts. It never stops.
  */
 
 const FONT_PX = 22;
 const LINE_PX = 34;
 const STEP = 2; // sampling grid in px
 const SCALE = 0.0105; // px → world units
-const EXTRA = 5000; // particles that always stay in the sphere
+const DUST = 2600; // extra loose particles inside the rectangle
+const PAD = 0.42; // world units between the code and the frame
+const HEADER = 0.44; // top strip of the frame (three dots + divider)
 
 const VERT = /* glsl */ `
 uniform float uTime;
@@ -28,6 +29,8 @@ uniform float uPR;
 uniform vec2 uMouse;
 uniform float uMouseAmt;
 uniform float uAspect;
+uniform float uDraw;
+attribute float aKind; // 0 = loose dust, 1..2 = frame (1 + position along the outline)
 attribute vec3 aTarget;
 attribute float aChar;
 attribute vec3 aColor;
@@ -35,12 +38,12 @@ attribute vec3 aRand;
 varying vec3 vColor;
 varying float vAlpha;
 
-vec3 rotY(vec3 p, float a) { float c = cos(a), s = sin(a); return vec3(c*p.x + s*p.z, p.y, -s*p.x + c*p.z); }
-vec3 rotX(vec3 p, float a) { float c = cos(a), s = sin(a); return vec3(p.x, c*p.y - s*p.z, s*p.y + c*p.z); }
 
 void main() {
-  vec3 home = rotX(rotY(position, uTime * 0.22), 0.35);
-  home += 0.035 * vec3(sin(uTime + aRand.y * 40.0), cos(uTime * 0.9 + aRand.z * 40.0), sin(uTime * 0.8 + aRand.x * 40.0));
+  float isFrame = step(0.5, aKind);
+  vec3 home = position;
+  float drift = mix(0.06, 0.005, isFrame);
+  home += drift * vec3(sin(uTime * 0.7 + aRand.y * 40.0), cos(uTime * 0.6 + aRand.z * 40.0), sin(uTime * 0.5 + aRand.x * 40.0));
 
   // how far this particle is on its way into its letter
   float f = clamp((uCount - aChar) / 12.0 - aRand.y * 0.35, 0.0, 1.0);
@@ -62,16 +65,19 @@ void main() {
   mv.xy += normalize(dm + 1e-5) * push * 0.35;
   gl_Position = projectionMatrix * mv;
 
-  float size = mix(uSize * (0.6 + aRand.y * 1.0), uSize * 1.35, e);
+  float base = mix(uSize * (0.45 + aRand.y * 0.8), uSize * 1.25, isFrame);
+  float size = mix(base, uSize * 1.35, e);
   gl_PointSize = size * uPR * (6.0 / -mv.z);
 
   vec3 cyan = vec3(0.30, 0.79, 0.94);
   vec3 violet = vec3(0.48, 0.36, 1.0);
   vec3 pink = vec3(1.0, 0.31, 0.85);
-  float k = clamp(home.x * 0.25 + home.y * 0.2 + 0.5 + (aRand.z - 0.5) * 0.3, 0.0, 1.0);
+  float k = clamp(home.x * 0.16 + home.y * 0.12 + 0.5 + (aRand.z - 0.5) * 0.25, 0.0, 1.0);
   vec3 sphereCol = k < 0.5 ? mix(cyan, violet, k * 2.0) : mix(violet, pink, (k - 0.5) * 2.0);
-  vColor = mix(sphereCol, aColor * 1.6, e) + push * 0.5 + arc * 0.45;
-  vAlpha = mix(0.5 + aRand.x * 0.5, 1.0, e);
+  vColor = mix(sphereCol * (1.0 + isFrame * 0.5), aColor * 1.7, e) + push * 0.5 + arc * 0.45;
+  // the frame traces itself on load
+  float drawn = isFrame > 0.5 ? smoothstep(aKind - 1.03, aKind - 1.0, uDraw) : 1.0;
+  vAlpha = mix(mix(0.2 + aRand.x * 0.3, 0.95, isFrame), 1.0, e) * drawn;
 }
 `;
 
@@ -190,30 +196,69 @@ export default function CodeParticles() {
     );
     const files = CODE_FILES.map((f) => sampleFile(f.code, cache, cw));
     const maxPts = Math.max(...files.map((f) => f.count));
-    const N = maxPts + EXTRA;
     const textW = Math.max(...files.map((f) => f.width));
     const textH = Math.max(...files.map((f) => f.height));
-    const R = Math.max(textW, textH) * 0.42;
+    const W = textW + PAD * 2;
+    const H = textH + PAD * 2 + HEADER;
+    const TEXT_DY = -HEADER / 2; // code sits below the header strip
+    const top = H / 2, left = -W / 2;
 
-    // home: a fibonacci sphere
+    // frame: outline, header divider and three dots, all made of particles
+    const outline: { x: number; y: number; t: number }[] = [];
+    const perim = 2 * (W + H);
+    const DENS = 340; // particles per world unit of line
+    const edge = (x0: number, y0: number, x1: number, y1: number, t0: number, t1: number, dens = DENS) => {
+      const len = Math.hypot(x1 - x0, y1 - y0);
+      const n = Math.round(len * dens);
+      for (let i = 0; i < n; i++) {
+        const u = Math.random();
+        outline.push({
+          x: x0 + (x1 - x0) * u + (Math.random() - 0.5) * 0.022,
+          y: y0 + (y1 - y0) * u + (Math.random() - 0.5) * 0.022,
+          t: t0 + (t1 - t0) * u,
+        });
+      }
+    };
+    // trace clockwise from the top-left corner
+    edge(left, top, left + W, top, 0, W / perim);
+    edge(left + W, top, left + W, top - H, W / perim, (W + H) / perim);
+    edge(left + W, top - H, left, top - H, (W + H) / perim, (2 * W + H) / perim);
+    edge(left, top - H, left, top, (2 * W + H) / perim, 1);
+    edge(left, top - HEADER, left + W, top - HEADER, 0.1, 0.6, DENS * 0.45);
+    for (let d = 0; d < 3; d++) {
+      const cx = left + 0.26 + d * 0.2, cy = top - HEADER / 2;
+      for (let i = 0; i < 70; i++) {
+        const a = Math.random() * Math.PI * 2, r = 0.055 * Math.sqrt(Math.random());
+        outline.push({ x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r, t: 0.02 + d * 0.03 });
+      }
+    }
+
+    const LOOSE = maxPts + DUST;
+    const N = LOOSE + outline.length;
     const home = new Float32Array(N * 3);
     const rand = new Float32Array(N * 3);
-    const golden = Math.PI * (3 - Math.sqrt(5));
+    const kind = new Float32Array(N);
     for (let i = 0; i < N; i++) {
-      const y = 1 - (i / (N - 1)) * 2;
-      const r = Math.sqrt(1 - y * y);
-      const th = golden * i;
-      const rr = R * (0.96 + Math.random() * 0.08);
-      home[i * 3] = Math.cos(th) * r * rr;
-      home[i * 3 + 1] = y * rr;
-      home[i * 3 + 2] = Math.sin(th) * r * rr;
+      if (i < LOOSE) {
+        // loose dust floating inside the frame, below the header
+        home[i * 3] = left + 0.08 + Math.random() * (W - 0.16);
+        home[i * 3 + 1] = top - HEADER - 0.06 - Math.random() * (H - HEADER - 0.12);
+        home[i * 3 + 2] = (Math.random() - 0.5) * 0.35;
+        kind[i] = 0;
+      } else {
+        const f = outline[i - LOOSE];
+        home[i * 3] = f.x;
+        home[i * 3 + 1] = f.y;
+        home[i * 3 + 2] = 0;
+        kind[i] = 1 + f.t;
+      }
       rand[i * 3] = Math.random();
       rand[i * 3 + 1] = Math.random();
       rand[i * 3 + 2] = Math.random();
     }
-    // a random particle → letter mapping, so letters pull dots from all over the sphere
-    const order = Array.from({ length: N }, (_, i) => i);
-    for (let i = N - 1; i > 0; i--) {
+    // a random dust → letter mapping, so letters gather dots from all over the frame
+    const order = Array.from({ length: LOOSE }, (_, i) => i);
+    for (let i = LOOSE - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
       [order[i], order[j]] = [order[j], order[i]];
     }
@@ -221,6 +266,7 @@ export default function CodeParticles() {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute("position", new THREE.BufferAttribute(home, 3));
     geo.setAttribute("aRand", new THREE.BufferAttribute(rand, 3));
+    geo.setAttribute("aKind", new THREE.BufferAttribute(kind, 1));
     const aTarget = new THREE.BufferAttribute(new Float32Array(N * 3), 3);
     const aChar = new THREE.BufferAttribute(new Float32Array(N), 1);
     const aColor = new THREE.BufferAttribute(new Float32Array(N * 3), 3);
@@ -234,7 +280,7 @@ export default function CodeParticles() {
       for (let k = 0; k < f.count; k++) {
         const i = order[k];
         aTarget.array[i * 3] = f.targets[k * 3];
-        aTarget.array[i * 3 + 1] = f.targets[k * 3 + 1];
+        aTarget.array[i * 3 + 1] = f.targets[k * 3 + 1] + TEXT_DY;
         aTarget.array[i * 3 + 2] = 0;
         aChar.array[i] = f.chars[k];
         aColor.array[i * 3] = f.colors[k * 3];
@@ -254,6 +300,7 @@ export default function CodeParticles() {
       uMouseAmt: { value: 0 },
       uAspect: { value: 1 },
       uFade: { value: 0 },
+      uDraw: { value: 0 },
     };
     const mat = new THREE.ShaderMaterial({
       vertexShader: VERT,
@@ -301,8 +348,8 @@ export default function CodeParticles() {
       camera.aspect = w / h;
       const tan = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
       // fit the code block (and the sphere) inside the canvas
-      const dW = (textW * 1.02) / (2 * tan * camera.aspect);
-      const dH = (Math.max(textH, R * 2) * 1.02) / (2 * tan);
+      const dW = (W * 1.06) / (2 * tan * camera.aspect);
+      const dH = (H * 1.06) / (2 * tan);
       camera.position.set(0, 0, Math.max(dW, dH) + 0.6);
       camera.updateProjectionMatrix();
       uniforms.uPR.value = dpr;
@@ -405,10 +452,11 @@ export default function CodeParticles() {
       uniforms.uMouse.value.set(mouse.x, mouse.y);
       uniforms.uMouseAmt.value = reduced ? 0 : Math.min(1, mouse.amt);
       uniforms.uFade.value = Math.min(1, uniforms.uFade.value + dt * 0.8);
+      uniforms.uDraw.value = reduced ? 1.1 : Math.min(1.1, uniforms.uDraw.value + dt * 0.75);
 
       const f = files[fi];
       const c = f.caret[Math.max(0, Math.min(f.caret.length - 1, typed - 1))];
-      caret.position.set(typed === 0 ? f.caret[0].x - cw * SCALE : c.x, c.y, 0.05);
+      caret.position.set(typed === 0 ? f.caret[0].x - cw * SCALE : c.x, c.y + TEXT_DY, 0.05);
       caretMat.opacity = phase === "out" ? 0 : (Math.sin(t * 7) > -0.2 ? 0.95 : 0.1) * uniforms.uFade.value;
 
       renderer.render(scene, camera);
