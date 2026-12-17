@@ -568,15 +568,6 @@ html.is-loaded .hero__ch { transform: none; }
 /* ───────── hero: particles writing code ───────── */
 .codefx { position: relative; height: min(78vh, 700px); margin-right: calc(var(--pad) * -0.6); }
 .codefx__canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
-.codefx__file {
-  position: absolute; left: 50%; bottom: 4%; translate: -50% 0;
-  display: inline-flex; align-items: center; gap: 0.55rem;
-  padding: 0.45rem 0.9rem; border-radius: 999px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.8rem; color: var(--muted);
-  background: rgba(255, 255, 255, 0.04); border: 1px solid var(--line);
-  backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
-}
-.codefx__file i { width: 7px; height: 7px; border-radius: 50%; background: #3ddc97; box-shadow: 0 0 8px #3ddc97; }
 
 /* ───────── extras: progress, marquee, rubber letters, ripple ───────── */
 .progress {
